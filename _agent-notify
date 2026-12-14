@@ -1,0 +1,37 @@
+#compdef agent-notify
+
+function _agent-notify {
+  local context state state_descr line
+  local -A opt_args
+  local -a subcommands
+  subcommands=(
+    'notify:send an agent turn notification'
+    'drain:send queued ServerChan notifications'
+  )
+
+  _arguments -C \
+    '1:subcommand:->subcommand' \
+    '*::argument:->arguments'
+
+  case $state in
+    subcommand)
+      _describe 'subcommand' subcommands
+      ;;
+    arguments)
+      case $line[1] in
+        notify)
+          _arguments \
+            '--require-transcript[skip temporary sessions without a transcript path]' \
+            '--agent[session backend that produced this turn]:agent:(codex claude agy)' \
+            '--url-file[file containing the ServerChan push URL]:file:_files' \
+            '--cc-connect-project[optional cc-connect project for WeCom push]:project:' \
+            '--wecom-userid-file[file containing the target WeCom userid]:file:_files' \
+            '--cc-connect-data-dir[cc-connect data directory]:directory:_files -/' \
+            '--cc-connect-bin[cc-connect executable path]:command:_files' \
+            '--switch-hint[include /switch <session-id> hint in WeCom notification]' \
+            '1:notification label:'
+          ;;
+      esac
+      ;;
+  esac
+}
