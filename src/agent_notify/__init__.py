@@ -10,7 +10,7 @@ Stop handlers always exit 0 so notifications never block or continue a turn.
 
 Each invocation targets a single ServerChan URL read from `--url-file`
 (default: `$XDG_CONFIG_HOME/agent-notify/serverchan`), and optionally pushes
-the same message via `cc-connect send` when `--cc-connect-project` and
+the same message via `agent-wecom-relay send` when `--wecom-relay-bot` and
 `--wecom-userid-file` are provided.
 """
 
@@ -38,7 +38,10 @@ state_dir = xdg_dir("XDG_STATE_HOME", "~/.local/state", "agent-notify")
 log_dir = xdg_dir("XDG_CACHE_HOME", "~/.cache", "agent-notify")
 config_dir = xdg_dir("XDG_CONFIG_HOME", "~/.config", "agent-notify")
 default_url_file = os.path.join(config_dir, "serverchan")
-default_cc_connect_data_dir = xdg_dir("XDG_STATE_HOME", "~/.local/state", "cc-connect")
+default_wecom_relay_socket = os.path.join(
+    xdg_dir("XDG_STATE_HOME", "~/.local/state", "agent-wecom-relay"),
+    "relay.sock",
+)
 serverchan_outbox = os.path.join(state_dir, "serverchan-outbox")
 SERVERCHAN_RETRY_DELAYS = (2, 5)
 WINDOWS_DRIVE_RE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
@@ -217,20 +220,20 @@ def send_serverchan(title, content, url):
         return 1
 
 
-def send_cc_connect(
-    project,
+def send_wecom_relay(
+    bot,
     userid_file,
     title,
     content,
     *,
-    data_dir,
+    socket_path,
     binary,
     cwd=None,
     session_id=None,
 ):
     userid = read_text_file(userid_file)
     if not userid:
-        log(f"cc-connect skip: empty userid file {userid_file}")
+        log(f"wecom-relay skip: empty userid file {userid_file}")
         return 1
     header = []
     if title:
@@ -245,12 +248,12 @@ def send_cc_connect(
             [
                 binary,
                 "send",
-                "--data-dir",
-                data_dir,
-                "-p",
-                project,
-                "-s",
-                f"wecom:{userid}:{userid}",
+                "--socket",
+                socket_path,
+                "-b",
+                bot,
+                "-u",
+                userid,
                 "--stdin",
             ],
             input=message,
@@ -260,14 +263,14 @@ def send_cc_connect(
             check=False,
         )
         if result.returncode == 0:
-            log(f"cc-connect delivered project={project}")
+            log(f"wecom-relay delivered bot={bot}")
             return 0
         detail = (result.stderr or result.stdout or "").strip().splitlines()
         reason = detail[0][:120] if detail else f"exit={result.returncode}"
-        log(f"cc-connect error project={project}: {reason}")
+        log(f"wecom-relay error bot={bot}: {reason}")
         return 1
     except (OSError, subprocess.TimeoutExpired) as error:
-        log(f"cc-connect error project={project}: {type(error).__name__}")
+        log(f"wecom-relay error bot={bot}: {type(error).__name__}")
         return 1
 
 
@@ -318,7 +321,7 @@ def drain_serverchan():
         os.close(fd)
 
 
-def dispatch_notifications(cc_connect_job=None):
+def dispatch_notifications(wecom_relay_job=None):
     """Deliver notifications outside the hook's timeout budget."""
     try:
         pid = os.fork()
@@ -336,8 +339,8 @@ def dispatch_notifications(cc_connect_job=None):
             os.dup2(output.fileno(), sys.stdout.fileno())
             os.dup2(output.fileno(), sys.stderr.fileno())
 
-        if cc_connect_job is not None:
-            send_cc_connect(**cc_connect_job)
+        if wecom_relay_job is not None:
+            send_wecom_relay(**wecom_relay_job)
         drain_serverchan()
     except Exception as error:
         log(f"notification delivery exception: {type(error).__name__}")
@@ -362,22 +365,22 @@ def cmd_notify(args):
         help="file containing the ServerChan push URL (default: %(default)s)",
     )
     parser.add_argument(
-        "--cc-connect-project",
-        help="optional cc-connect project name for proactive WeCom push",
+        "--wecom-relay-bot",
+        help="optional agent-wecom-relay bot name for proactive WeCom push",
     )
     parser.add_argument(
         "--wecom-userid-file",
-        help="file containing the target WeCom userid for cc-connect send",
+        help="file containing the target WeCom userid for agent-wecom-relay send",
     )
     parser.add_argument(
-        "--cc-connect-data-dir",
-        default=default_cc_connect_data_dir,
-        help="cc-connect data directory (default: %(default)s)",
+        "--wecom-relay-socket",
+        default=default_wecom_relay_socket,
+        help="agent-wecom-relay Unix socket path (default: %(default)s)",
     )
     parser.add_argument(
-        "--cc-connect-bin",
-        default=os.environ.get("AGENT_NOTIFY_CC_CONNECT", "cc-connect"),
-        help="cc-connect executable path",
+        "--wecom-relay-bin",
+        default=os.environ.get("AGENT_NOTIFY_WECOM_RELAY", "agent-wecom-relay"),
+        help="agent-wecom-relay executable path",
     )
     parser.add_argument(
         "--switch-hint",
@@ -430,25 +433,26 @@ def cmd_notify(args):
     else:
         log(f"notify serverchan skip: url missing in {url_file}")
 
-    cc_connect_job = None
-    in_cc_connect = bool(os.environ.get("CC_PROJECT") or os.environ.get("AGENT_NOTIFY_SKIP_WECOM"))
-    if options.cc_connect_project and options.wecom_userid_file and not in_cc_connect:
-        cc_connect_job = {
-            "project": options.cc_connect_project,
+    wecom_relay_job = None
+    skip_wecom = bool(
+        os.environ.get("AGENT_RELAY_BOT") or os.environ.get("AGENT_NOTIFY_SKIP_WECOM")
+    )
+    if options.wecom_relay_bot and options.wecom_userid_file and not skip_wecom:
+        wecom_relay_job = {
+            "bot": options.wecom_relay_bot,
             "userid_file": os.path.expanduser(options.wecom_userid_file),
             "title": full_title,
             "content": content,
-            "data_dir": os.path.expanduser(options.cc_connect_data_dir),
-            "binary": options.cc_connect_bin,
+            "socket_path": os.path.expanduser(options.wecom_relay_socket),
+            "binary": options.wecom_relay_bin,
             "cwd": cwd or None,
             "session_id": raw_session_id if (options.switch_hint and raw_session_id) else None,
         }
-    elif in_cc_connect and options.cc_connect_project:
-        log(
-            f"notify cc-connect skip: already inside cc-connect ({os.environ.get('CC_PROJECT', '')})"
-        )
+    elif skip_wecom and options.wecom_relay_bot:
+        reason = os.environ.get("AGENT_RELAY_BOT") or "AGENT_NOTIFY_SKIP_WECOM"
+        log(f"notify wecom-relay skip: {reason}")
 
-    dispatch_notifications(cc_connect_job=cc_connect_job)
+    dispatch_notifications(wecom_relay_job=wecom_relay_job)
     return 0
 
 

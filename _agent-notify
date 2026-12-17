@@ -24,10 +24,10 @@ function _agent-notify {
             '--require-transcript[skip temporary sessions without a transcript path]' \
             '--agent[session backend that produced this turn]:agent:(codex claude agy)' \
             '--url-file[file containing the ServerChan push URL]:file:_files' \
-            '--cc-connect-project[optional cc-connect project for WeCom push]:project:' \
+            '--wecom-relay-bot[optional agent-wecom-relay bot for WeCom push]:bot:' \
             '--wecom-userid-file[file containing the target WeCom userid]:file:_files' \
-            '--cc-connect-data-dir[cc-connect data directory]:directory:_files -/' \
-            '--cc-connect-bin[cc-connect executable path]:command:_files' \
+            '--wecom-relay-socket[agent-wecom-relay Unix socket path]:socket:_files' \
+            '--wecom-relay-bin[agent-wecom-relay executable path]:command:_files' \
             '--switch-hint[include /switch <session-id> hint in WeCom notification]' \
             '1:notification label:'
           ;;

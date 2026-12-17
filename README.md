@@ -1,6 +1,6 @@
 # agent-notify
 
-Send Stop-hook turn notifications from Codex, Claude Code, and Antigravity CLI to ServerChan (with an asynchronous retry outbox) and optionally to WeCom via `cc-connect send`.
+Send Stop-hook turn notifications from Codex, Claude Code, and Antigravity CLI to ServerChan (with an asynchronous retry outbox) and optionally to WeCom via `agent-wecom-relay send`.
 
 ## Usage
 
@@ -8,10 +8,10 @@ Send Stop-hook turn notifications from Codex, Claude Code, and Antigravity CLI t
 # From a Stop hook (reads hook JSON payload from stdin)
 agent-notify notify codex --url-file ~/.config/contacts/serverchan/nemo
 
-# Also push to WeCom via cc-connect with /switch <session-id> hint
+# Also push to WeCom via agent-wecom-relay with /switch <session-id> hint
 agent-notify notify claude --agent claude --require-transcript \
   --url-file ~/.config/contacts/serverchan/nemo \
-  --cc-connect-project claude-anthropic \
+  --wecom-relay-bot claude-anthropic \
   --wecom-userid-file ~/.config/contacts/wecom/nemo \
   --switch-hint
 

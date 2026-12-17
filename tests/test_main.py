@@ -64,47 +64,88 @@ class AgentNotifyTests(unittest.TestCase):
             {"session_id": "t1", "turn_id": "turn1", "last_assistant_message": "Done!"},
         )
         self.assertEqual(rc, 0)
-        dispatch.assert_called_once_with(cc_connect_job=None)
+        dispatch.assert_called_once_with(wecom_relay_job=None)
         items = self.read_queued()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["title"], "codex@dt-w01")
         self.assertEqual(items[0]["content"], "Done!")
         self.assertEqual(items[0]["url_file"], str(self.default_url_file))
 
-    def test_explicit_url_file_and_cc_connect_job(self):
-        rc, dispatch = self.run_notify(
-            [
-                "chatgpt-desktop",
-                "--url-file",
-                str(self.xyz_url_file),
-                "--cc-connect-project",
-                "xyz-desktop",
-                "--wecom-userid-file",
-                str(self.xyz_wecom_file),
-                "--cc-connect-bin",
-                "/bin/cc-connect",
-            ],
-            {"session_id": "t2", "turn_id": "turn2", "last_assistant_message": "Hi"},
-        )
+    def test_explicit_url_file_and_wecom_relay_job(self):
+        with mock.patch.dict(
+            "os.environ",
+            {"AGENT_RELAY_BOT": "", "AGENT_NOTIFY_SKIP_WECOM": ""},
+        ):
+            rc, dispatch = self.run_notify(
+                [
+                    "chatgpt-desktop",
+                    "--url-file",
+                    str(self.xyz_url_file),
+                    "--wecom-relay-bot",
+                    "xyz-desktop",
+                    "--wecom-userid-file",
+                    str(self.xyz_wecom_file),
+                    "--wecom-relay-socket",
+                    "/tmp/relay.sock",
+                    "--wecom-relay-bin",
+                    "/bin/agent-wecom-relay",
+                    "--switch-hint",
+                ],
+                {
+                    "session_id": "t2",
+                    "turn_id": "turn2",
+                    "cwd": "/home/nemo/nix-config",
+                    "last_assistant_message": "Hi",
+                },
+            )
         self.assertEqual(rc, 0)
         items = self.read_queued()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["url_file"], str(self.xyz_url_file))
-        job = dispatch.call_args.kwargs["cc_connect_job"]
-        self.assertEqual(job["project"], "xyz-desktop")
+        job = dispatch.call_args.kwargs["wecom_relay_job"]
+        self.assertEqual(job["bot"], "xyz-desktop")
         self.assertEqual(job["userid_file"], str(self.xyz_wecom_file))
         self.assertEqual(job["title"], "chatgpt-desktop@dt-w01")
+        self.assertEqual(job["socket_path"], "/tmp/relay.sock")
+        self.assertEqual(job["binary"], "/bin/agent-wecom-relay")
+        self.assertEqual(job["cwd"], "/home/nemo/nix-config")
+        self.assertEqual(job["session_id"], "t2")
 
-    def test_send_cc_connect_invokes_cli_with_reconstructed_session(self):
+    def test_wecom_relay_bin_env_override_and_default_socket(self):
+        with mock.patch.dict(
+            "os.environ",
+            {
+                "AGENT_RELAY_BOT": "",
+                "AGENT_NOTIFY_SKIP_WECOM": "",
+                "AGENT_NOTIFY_WECOM_RELAY": "/custom/agent-wecom-relay",
+            },
+        ):
+            rc, dispatch = self.run_notify(
+                [
+                    "codex",
+                    "--wecom-relay-bot",
+                    "codex-openai",
+                    "--wecom-userid-file",
+                    str(self.xyz_wecom_file),
+                ],
+                {"session_id": "t3", "turn_id": "turn3", "last_assistant_message": "Hi"},
+            )
+        self.assertEqual(rc, 0)
+        job = dispatch.call_args.kwargs["wecom_relay_job"]
+        self.assertEqual(job["binary"], "/custom/agent-wecom-relay")
+        self.assertEqual(job["socket_path"], agent_notify.default_wecom_relay_socket)
+        self.assertIsNone(job["session_id"])
+
+    def test_send_wecom_relay_invokes_cli_with_stdin(self):
         completed = mock.MagicMock(returncode=0, stdout="ok", stderr="")
         with mock.patch("subprocess.run", return_value=completed) as run:
-            rc = agent_notify.send_cc_connect(
+            rc = agent_notify.send_wecom_relay(
                 "xyz-desktop",
                 str(self.xyz_wecom_file),
                 "chatgpt-desktop@dt-w01",
                 "All done",
-                data_dir="/tmp/cc-data",
-                binary="/bin/cc-connect",
+                socket_path="/tmp/relay.sock",
+                binary="/bin/agent-wecom-relay",
                 cwd="/home/nemo/nix-config",
                 session_id="sess-123",
             )
@@ -113,14 +154,14 @@ class AgentNotifyTests(unittest.TestCase):
         self.assertEqual(
             args,
             [
-                "/bin/cc-connect",
+                "/bin/agent-wecom-relay",
                 "send",
-                "--data-dir",
-                "/tmp/cc-data",
-                "-p",
+                "--socket",
+                "/tmp/relay.sock",
+                "-b",
                 "xyz-desktop",
-                "-s",
-                "wecom:xyz-user-01:xyz-user-01",
+                "-u",
+                "xyz-user-01",
                 "--stdin",
             ],
         )
@@ -128,22 +169,27 @@ class AgentNotifyTests(unittest.TestCase):
             run.call_args.kwargs["input"],
             "**chatgpt-desktop@dt-w01**\n目录：`/home/nemo/nix-config`\n续接：`/switch sess-123`\n\nAll done",
         )
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
 
-    def test_skips_cc_connect_when_inside_cc_connect_session(self):
-        with mock.patch.dict("os.environ", {"CC_PROJECT": "codex-openai"}):
-            rc, dispatch = self.run_notify(
-                [
-                    "codex",
-                    "--cc-connect-project",
-                    "codex-openai",
-                    "--wecom-userid-file",
-                    str(self.xyz_wecom_file),
-                    "--switch-hint",
-                ],
-                {"session_id": "t1", "turn_id": "turn1", "last_assistant_message": "Hi"},
-            )
-        self.assertEqual(rc, 0)
-        dispatch.assert_called_once_with(cc_connect_job=None)
+    def test_skips_wecom_relay_when_inside_relay_session(self):
+        for env in (
+            {"AGENT_RELAY_BOT": "codex-openai", "AGENT_NOTIFY_SKIP_WECOM": ""},
+            {"AGENT_RELAY_BOT": "", "AGENT_NOTIFY_SKIP_WECOM": "1"},
+        ):
+            with self.subTest(env=env), mock.patch.dict("os.environ", env):
+                rc, dispatch = self.run_notify(
+                    [
+                        "codex",
+                        "--wecom-relay-bot",
+                        "codex-openai",
+                        "--wecom-userid-file",
+                        str(self.xyz_wecom_file),
+                        "--switch-hint",
+                    ],
+                    {"session_id": "t1", "turn_id": "turn1", "last_assistant_message": "Hi"},
+                )
+            self.assertEqual(rc, 0)
+            dispatch.assert_called_once_with(wecom_relay_job=None)
 
     def test_normalize_windows_drive_path(self):
         self.assertEqual(
